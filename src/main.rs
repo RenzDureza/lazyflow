@@ -2,6 +2,7 @@ use std::{
     env,
     io::{self, Write},
     path::Path,
+    process::{Command, ExitCode, Stdio},
     sync::LazyLock,
 };
 
@@ -152,7 +153,39 @@ fn node_tasks(directory: &Path) -> std::io::Result<Vec<Task>> {
     Ok(tasks)
 }
 
-fn main() -> std::io::Result<()> {
+fn run_task(task: &Task, directory: &Path) -> io::Result<ExitCode> {
+    println!("Running: {} {}", task.program, task.args.join(" "));
+    println!("Directory: {}", directory.display());
+
+    let status = Command::new(&task.program)
+        .args(&task.args)
+        .current_dir(directory)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Could not  launch '{}' in '{}': {error}. \
+                    Check that the executable is on PATH and the directory is accessible.",
+                    task.program,
+                    directory.display()
+                ),
+            )
+        })?;
+
+    if status.success() {
+        println!("Task completed successfully.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("Task failed: {status}");
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn main() -> std::io::Result<ExitCode> {
     println!("LazyFlow: Project Detection");
 
     let directory = env::current_dir()?;
@@ -168,7 +201,7 @@ fn main() -> std::io::Result<()> {
             if let Some(index) = select_task(tasks)? {
                 let task = &tasks[index];
 
-                println!("Selected: {} {}", task.program, task.args.join(" "));
+                return run_task(task, &directory);
             }
         }
         Detection::Node => {
@@ -178,12 +211,12 @@ fn main() -> std::io::Result<()> {
             if let Some(index) = select_task(&tasks)? {
                 let task = &tasks[index];
 
-                println!("Selected: {} {}", task.program, task.args.join(" "));
+                return run_task(task, &directory);
             }
         }
         Detection::Both => println!("Both detected"),
         Detection::Unsupported => println!("Unsupported directory"),
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
