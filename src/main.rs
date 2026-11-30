@@ -1,4 +1,16 @@
-use std::{env, path::Path, sync::LazyLock};
+use std::{
+    env, io,
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+    sync::LazyLock,
+};
+
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    DefaultTerminal,
+    style::{Modifier, Style},
+    widgets::{Block, List, ListState},
+};
 
 enum Detection {
     Rust,
@@ -38,10 +50,62 @@ static CARGO_CMDS: LazyLock<Vec<Task>> = LazyLock::new(|| {
     ]
 });
 
-fn print_tasks(tasks: &[Task]) {
-    println!("Commands: ");
-    for task in tasks {
-        println!(" {}: {} {}", task.name, task.program, task.args.join(" "));
+fn select_task(tasks: &[Task]) -> io::Result<Option<usize>> {
+    if tasks.is_empty() {
+        println!("No task available.");
+        return Ok(None);
+    }
+
+    let mut terminal = match ratatui::try_init() {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            ratatui::restore();
+            return Err(error);
+        }
+    };
+
+    let result = task_menu(&mut terminal, tasks);
+    ratatui::try_restore()?;
+    result
+}
+
+fn task_menu(terminal: &mut DefaultTerminal, task: &[Task]) -> io::Result<Option<usize>> {
+    let mut state = ListState::default().with_selected(Some(0));
+
+    loop {
+        terminal.draw(|frame| {
+            let items = task
+                .iter()
+                .map(|task| format!("{}: {} {}", task.name, task.program, task.args.join(" ")));
+
+            let list = List::new(items)
+                .block(
+                    Block::bordered()
+                        .title("LazyFlow: Tasks ")
+                        .title_bottom(" ↑/↓ : Move | Enter : Run | q : Quit "),
+                )
+                .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+                .highlight_symbol("> ");
+
+            frame.render_stateful_widget(list, frame.area(), &mut state);
+        })?;
+
+        if let Event::Key(key) = event::read()? {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(None);
+                }
+                KeyCode::Down => state.select_next(),
+                KeyCode::Up => state.select_previous(),
+                KeyCode::Enter => return Ok(state.selected()),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -107,7 +171,39 @@ fn node_tasks(directory: &Path) -> std::io::Result<Vec<Task>> {
     Ok(tasks)
 }
 
-fn main() -> std::io::Result<()> {
+fn run_task(task: &Task, directory: &Path) -> io::Result<ExitCode> {
+    println!("Running: {} {}", task.program, task.args.join(" "));
+    println!("Directory: {}", directory.display());
+
+    let status = Command::new(&task.program)
+        .args(&task.args)
+        .current_dir(directory)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Could not  launch '{}' in '{}': {error}. \
+                    Check that the executable is on PATH and the directory is accessible.",
+                    task.program,
+                    directory.display()
+                ),
+            )
+        })?;
+
+    if status.success() {
+        println!("Task completed successfully.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("Task failed: {status}");
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn main() -> std::io::Result<ExitCode> {
     println!("LazyFlow: Project Detection");
 
     let directory = env::current_dir()?;
@@ -118,20 +214,27 @@ fn main() -> std::io::Result<()> {
     match detection {
         Detection::Rust => {
             println!("Rust project detected");
-            print_tasks(CARGO_CMDS.as_slice());
+            let tasks = CARGO_CMDS.as_slice();
+
+            if let Some(index) = select_task(tasks)? {
+                let task = &tasks[index];
+
+                return run_task(task, &directory);
+            }
         }
         Detection::Node => {
             println!("Node.js project detected");
-            let task = node_tasks(&directory)?;
-            if task.is_empty() {
-                print!("No npm scripts are defined.");
-            } else {
-                print_tasks(&task);
+            let tasks = node_tasks(&directory)?;
+
+            if let Some(index) = select_task(&tasks)? {
+                let task = &tasks[index];
+
+                return run_task(task, &directory);
             }
         }
         Detection::Both => println!("Both detected"),
         Detection::Unsupported => println!("Unsupported directory"),
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
