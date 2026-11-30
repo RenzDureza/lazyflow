@@ -1,9 +1,15 @@
 use std::{
-    env,
-    io::{self, Write},
+    env, io,
     path::Path,
     process::{Command, ExitCode, Stdio},
     sync::LazyLock,
+};
+
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    DefaultTerminal,
+    style::{Modifier, Style},
+    widgets::{Block, List, ListState},
 };
 
 enum Detection {
@@ -44,49 +50,61 @@ static CARGO_CMDS: LazyLock<Vec<Task>> = LazyLock::new(|| {
     ]
 });
 
-fn print_tasks(tasks: &[Task]) {
-    println!("Commands: ");
-    for (index, task) in tasks.iter().enumerate() {
-        println!(
-            " {}. {}: {} {}",
-            index + 1,
-            task.name,
-            task.program,
-            task.args.join(" ")
-        );
-    }
-}
-
 fn select_task(tasks: &[Task]) -> io::Result<Option<usize>> {
     if tasks.is_empty() {
         println!("No task available.");
         return Ok(None);
     }
 
-    print_tasks(tasks);
+    let mut terminal = match ratatui::try_init() {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            ratatui::restore();
+            return Err(error);
+        }
+    };
+
+    let result = task_menu(&mut terminal, tasks);
+    ratatui::try_restore()?;
+    result
+}
+
+fn task_menu(terminal: &mut DefaultTerminal, task: &[Task]) -> io::Result<Option<usize>> {
+    let mut state = ListState::default().with_selected(Some(0));
 
     loop {
-        print!("Select a task (1-{}), or q to quit: ", tasks.len());
-        io::stdout().flush()?;
+        terminal.draw(|frame| {
+            let items = task
+                .iter()
+                .map(|task| format!("{}: {} {}", task.name, task.program, task.args.join(" ")));
 
-        let mut input = String::new();
+            let list = List::new(items)
+                .block(
+                    Block::bordered()
+                        .title("LazyFlow: Tasks ")
+                        .title_bottom(" ↑/↓ : Move | Enter : Run | q : Quit "),
+                )
+                .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+                .highlight_symbol("> ");
 
-        if io::stdin().read_line(&mut input)? == 0 {
-            println!();
-            return Ok(None);
-        }
+            frame.render_stateful_widget(list, frame.area(), &mut state);
+        })?;
 
-        let input = input.trim();
-
-        if input.eq_ignore_ascii_case("q") {
-            return Ok(None);
-        }
-
-        match input.parse::<usize>() {
-            Ok(number) if (1..=tasks.len()).contains(&number) => {
-                return Ok(Some(number - 1));
+        if let Event::Key(key) = event::read()? {
+            if key.kind != KeyEventKind::Press {
+                continue;
             }
-            _ => println!("Please enter a valid task number, or q to quit."),
+
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(None);
+                }
+                KeyCode::Down => state.select_next(),
+                KeyCode::Up => state.select_previous(),
+                KeyCode::Enter => return Ok(state.selected()),
+                _ => {}
+            }
         }
     }
 }
