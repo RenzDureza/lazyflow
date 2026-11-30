@@ -1,4 +1,9 @@
-use std::{env, path::Path, sync::LazyLock};
+use std::{
+    env,
+    io::{self, Write},
+    path::Path,
+    sync::LazyLock,
+};
 
 enum Detection {
     Rust,
@@ -40,8 +45,48 @@ static CARGO_CMDS: LazyLock<Vec<Task>> = LazyLock::new(|| {
 
 fn print_tasks(tasks: &[Task]) {
     println!("Commands: ");
-    for task in tasks {
-        println!(" {}: {} {}", task.name, task.program, task.args.join(" "));
+    for (index, task) in tasks.iter().enumerate() {
+        println!(
+            " {}. {}: {} {}",
+            index + 1,
+            task.name,
+            task.program,
+            task.args.join(" ")
+        );
+    }
+}
+
+fn select_task(tasks: &[Task]) -> io::Result<Option<usize>> {
+    if tasks.is_empty() {
+        println!("No task available.");
+        return Ok(None);
+    }
+
+    print_tasks(tasks);
+
+    loop {
+        print!("Select a task (1-{}), or q to quit: ", tasks.len());
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+
+        if io::stdin().read_line(&mut input)? == 0 {
+            println!();
+            return Ok(None);
+        }
+
+        let input = input.trim();
+
+        if input.eq_ignore_ascii_case("q") {
+            return Ok(None);
+        }
+
+        match input.parse::<usize>() {
+            Ok(number) if (1..=tasks.len()).contains(&number) => {
+                return Ok(Some(number - 1));
+            }
+            _ => println!("Please enter a valid task number, or q to quit."),
+        }
     }
 }
 
@@ -118,15 +163,22 @@ fn main() -> std::io::Result<()> {
     match detection {
         Detection::Rust => {
             println!("Rust project detected");
-            print_tasks(CARGO_CMDS.as_slice());
+            let tasks = CARGO_CMDS.as_slice();
+
+            if let Some(index) = select_task(tasks)? {
+                let task = &tasks[index];
+
+                println!("Selected: {} {}", task.program, task.args.join(" "));
+            }
         }
         Detection::Node => {
             println!("Node.js project detected");
-            let task = node_tasks(&directory)?;
-            if task.is_empty() {
-                print!("No npm scripts are defined.");
-            } else {
-                print_tasks(&task);
+            let tasks = node_tasks(&directory)?;
+
+            if let Some(index) = select_task(&tasks)? {
+                let task = &tasks[index];
+
+                println!("Selected: {} {}", task.program, task.args.join(" "));
             }
         }
         Detection::Both => println!("Both detected"),
