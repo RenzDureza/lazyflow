@@ -51,7 +51,16 @@ static CARGO_CMDS: LazyLock<Vec<Task>> = LazyLock::new(|| {
 });
 
 fn select_task(tasks: &[Task]) -> io::Result<Option<usize>> {
-    if tasks.is_empty() {
+    let items: Vec<String> = tasks
+        .iter()
+        .map(|task| format!("{}: {} {}", task.name, task.program, task.args.join(" ")))
+        .collect();
+
+    select_menu("LazyFlow: Tasks", "Run", &items)
+}
+
+fn select_menu(title: &str, action: &str, items: &[String]) -> io::Result<Option<usize>> {
+    if items.is_empty() {
         println!("No task available.");
         return Ok(None);
     }
@@ -64,25 +73,26 @@ fn select_task(tasks: &[Task]) -> io::Result<Option<usize>> {
         }
     };
 
-    let result = task_menu(&mut terminal, tasks);
+    let result = list_item(&mut terminal, items, title, action);
     ratatui::try_restore()?;
     result
 }
 
-fn task_menu(terminal: &mut DefaultTerminal, task: &[Task]) -> io::Result<Option<usize>> {
+fn list_item(
+    terminal: &mut DefaultTerminal,
+    items: &[String],
+    title: &str,
+    action: &str,
+) -> io::Result<Option<usize>> {
     let mut state = ListState::default().with_selected(Some(0));
 
     loop {
         terminal.draw(|frame| {
-            let items = task
-                .iter()
-                .map(|task| format!("{}: {} {}", task.name, task.program, task.args.join(" ")));
-
-            let list = List::new(items)
+            let list = List::new(items.iter().map(|item| item.as_str()))
                 .block(
                     Block::bordered()
-                        .title("LazyFlow: Tasks ")
-                        .title_bottom(" ↑/↓ : Move | Enter : Run | q : Quit "),
+                        .title(title)
+                        .title_bottom(format!(" ↑/↓ : Move | Enter : {action} | q : Quit ")),
                 )
                 .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
                 .highlight_symbol("> ");
@@ -207,33 +217,49 @@ fn main() -> std::io::Result<ExitCode> {
     println!("LazyFlow: Project Detection");
 
     let directory = env::current_dir()?;
-    let detection = detect_project(&directory)?;
+    let mut detection = detect_project(&directory)?;
 
     println!("Current Directory: {}", directory.display());
 
-    match detection {
-        Detection::Rust => {
-            println!("Rust project detected");
-            let tasks = CARGO_CMDS.as_slice();
+    loop {
+        match detection {
+            Detection::Rust => {
+                println!("Rust project detected");
+                let tasks = CARGO_CMDS.as_slice();
 
-            if let Some(index) = select_task(tasks)? {
-                let task = &tasks[index];
+                if let Some(index) = select_task(tasks)? {
+                    let task = &tasks[index];
 
-                return run_task(task, &directory);
+                    return run_task(task, &directory);
+                }
             }
-        }
-        Detection::Node => {
-            println!("Node.js project detected");
-            let tasks = node_tasks(&directory)?;
+            Detection::Node => {
+                println!("Node.js project detected");
+                let tasks = node_tasks(&directory)?;
 
-            if let Some(index) = select_task(&tasks)? {
-                let task = &tasks[index];
+                if let Some(index) = select_task(&tasks)? {
+                    let task = &tasks[index];
 
-                return run_task(task, &directory);
+                    return run_task(task, &directory);
+                }
             }
+            Detection::Both => {
+                let choices = vec!["Rust / Cargo".to_string(), "Node.js / npm".to_string()];
+
+                detection = match select_menu(
+                    "Both manifests detected — Choose project type",
+                    "Choose",
+                    &choices,
+                )? {
+                    Some(0) => Detection::Rust,
+                    Some(1) => Detection::Node,
+                    _ => return Ok(ExitCode::SUCCESS),
+                };
+                continue;
+            }
+            Detection::Unsupported => println!("Unsupported directory"),
         }
-        Detection::Both => println!("Both detected"),
-        Detection::Unsupported => println!("Unsupported directory"),
+        break;
     }
 
     Ok(ExitCode::SUCCESS)
